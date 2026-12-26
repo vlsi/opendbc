@@ -2,10 +2,12 @@ import random
 import re
 import unittest
 
-from opendbc.car import DT_CTRL
+from opendbc.can import CANParser
+from opendbc.car import DT_CTRL, structs
 from opendbc.car.structs import CarParams
 from opendbc.car.volkswagen.carcontroller import HCAMitigation
-from opendbc.car.volkswagen.values import CAR, CarControllerParams as CCP, WMI, match_fw_to_car_fuzzy
+from opendbc.car.volkswagen.interface import CarInterface
+from opendbc.car.volkswagen.values import CAR, CanBus, CarControllerParams as CCP, WMI, match_fw_to_car_fuzzy
 from opendbc.car.volkswagen.fingerprints import FW_VERSIONS
 
 Ecu = CarParams.Ecu
@@ -28,6 +30,45 @@ class TestVolkswagenHCAMitigation(unittest.TestCase):
         should_nudge = actuator_value != 0 and frame == self.STUCK_TORQUE_FRAMES
         expected_torque = actuator_value - (1, -1)[actuator_value < 0] if should_nudge else actuator_value
         assert hca_mitigation.update(actuator_value, actuator_value) == expected_torque, f"{frame=}"
+
+class TestVolkswagenMQBAccelJerkLimit(unittest.TestCase):
+  @staticmethod
+  def sent_jerk_limits(v_ego, a_ego, long_active=True):
+    CP = CarInterface.get_non_essential_params(CAR.SKODA_SUPERB_MK3)
+    CP.openpilotLongitudinalControl = True
+    CI = CarInterface(CP)
+    CI.update([])  # sets the stock message values the controller forwards
+    CI.CS.out.vEgo = v_ego
+    CI.CS.out.aEgo = a_ego
+    CC = structs.CarControl(enabled=long_active, longActive=long_active)
+    _, msgs = CI.CC.update(CC.as_reader(), CI.CS, 0)
+
+    parser = CANParser("vw_mqb", [("ACC_06", 50)], CanBus(CP).pt)
+    parser.update([(1, msgs)])
+    acc_06 = parser.vl["ACC_06"]
+    return round(acc_06["ACC_pos_Sollbeschl_Grad_02"], 2), round(acc_06["ACC_neg_Sollbeschl_Grad_02"], 2)
+
+  def test_upward_limit_falls_with_speed_and_rises_under_braking(self):
+    for name, v_ego, a_ego, expected in (
+      ("standstill", 0., 0., 1.8),
+      ("end of low speed range", 4., 0., 1.8),
+      ("between the speed breakpoints", 6.25, 0., 1.2),
+      ("start of cruising range", 8.5, 0., 0.6),
+      ("highway", 35., 0., 0.6),
+      ("highway, accelerating", 35., 1.5, 0.6),
+      ("highway, light braking", 35., -0.3, 0.6),
+      ("highway, moderate braking", 35., -0.75, 1.1),
+      ("highway, firm braking", 35., -1.2, 1.6),
+      ("highway, full braking", 35., -3.5, 1.6),
+      ("low speed, full braking", 2., -3.5, 1.8),
+    ):
+      with self.subTest(name):
+        sent = self.sent_jerk_limits(v_ego, a_ego)
+        assert sent == (expected, 4.0), f"(upward, downward) limit at {v_ego=} {a_ego=}: {sent}, want {(expected, 4.0)}"
+
+  def test_limits_are_zero_when_long_is_inactive(self):
+    sent = self.sent_jerk_limits(35., 0., long_active=False)
+    assert sent == (0., 0.), f"(upward, downward) limit: {sent}"
 
 class TestVolkswagenPlatformConfigs(unittest.TestCase):
   def test_spare_part_fw_pattern(self):

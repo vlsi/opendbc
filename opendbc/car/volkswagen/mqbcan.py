@@ -1,3 +1,5 @@
+import numpy as np
+
 from opendbc.car.crc import CRC8H2F
 
 
@@ -88,7 +90,20 @@ def acc_hud_status_value(main_switch_on, acc_faulted, long_active):
   return acc_control_value(main_switch_on, acc_faulted, long_active)
 
 
-def create_acc_accel_control(packer, bus, acc_type, acc_enabled, accel, acc_control, stopping, starting, esp_hold):
+def accel_jerk_limit(v_ego, a_ego):
+  """
+  Return the upward jerk limit in m/s^3 for the ACC_06 accel request.
+
+  Approximates the limit a stock 2018 Superb Mk3 radar sends while its accel request rises: lower at speed,
+  higher under braking. The braking term uses measured accel because the requested accel can rise well
+  before the car stops decelerating.
+  """
+  speed_limit = np.interp(v_ego, [4., 8.5], [1.8, 0.6])
+  brake_release_limit = np.interp(a_ego, [-1.2, -0.3], [1.6, 0.6])
+  return float(max(speed_limit, brake_release_limit))
+
+
+def create_acc_accel_control(packer, bus, acc_type, acc_enabled, accel, acc_control, stopping, starting, esp_hold, v_ego, a_ego):
   commands = []
 
   acc_06_values = {
@@ -99,7 +114,7 @@ def create_acc_accel_control(packer, bus, acc_type, acc_enabled, accel, acc_cont
     "ACC_zul_Regelabw_unten": 0.2,  # TODO: dynamic adjustment of comfort-band
     "ACC_zul_Regelabw_oben": 0.2,  # TODO: dynamic adjustment of comfort-band
     "ACC_neg_Sollbeschl_Grad_02": 4.0 if acc_enabled else 0,  # TODO: dynamic adjustment of jerk limits
-    "ACC_pos_Sollbeschl_Grad_02": 4.0 if acc_enabled else 0,  # TODO: dynamic adjustment of jerk limits
+    "ACC_pos_Sollbeschl_Grad_02": accel_jerk_limit(v_ego, a_ego) if acc_enabled else 0,
     "ACC_Anfahren": starting,
     "ACC_Anhalten": stopping,
   }
