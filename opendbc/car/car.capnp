@@ -280,7 +280,9 @@ struct CarState {
       mainCruise @8;
       setCruise @9;
       resumeCruise @10;
-      gapAdjustCruise @11;
+      gapAdjustCruise @11;    # single button that cycles through the distances
+      gapDecreaseCruise @12;
+      gapIncreaseCruise @13;
     }
   }
 
@@ -407,7 +409,7 @@ struct CarControl {
     leftLaneVisible @7: Bool;
     rightLaneDepart @8: Bool;
     leftLaneDepart @9: Bool;
-    leadDistanceBars @10: Int8;  # 1-3: 1 is closest, 3 is farthest. some ports may utilize 2-4 bars instead
+    leadDistanceBars @10: Int8;  # 1-3: 1 is closest, 3 is farthest. some ports may utilize 2-4 bars instead, volkswagen uses 1-5
 
     # not used with the dash, TODO: separate structs for dash UI and device UI
     audibleAlert @5: AudibleAlert;

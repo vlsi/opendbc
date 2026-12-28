@@ -2,9 +2,10 @@ import random
 import re
 import unittest
 
-from opendbc.can import CANParser
+from opendbc.can import CANPacker, CANParser
 from opendbc.car import DT_CTRL, structs
 from opendbc.car.structs import CarParams
+from opendbc.car.volkswagen import pqcan
 from opendbc.car.volkswagen.carcontroller import HCAMitigation
 from opendbc.car.volkswagen.interface import CarInterface
 from opendbc.car.volkswagen.values import CAR, CanBus, CarControllerParams as CCP, WMI, match_fw_to_car_fuzzy
@@ -69,6 +70,60 @@ class TestVolkswagenMQBAccelJerkLimit(unittest.TestCase):
   def test_limits_are_zero_when_long_is_inactive(self):
     sent = self.sent_jerk_limits(35., 0., long_active=False)
     assert sent == (0., 0.), f"(upward, downward) limit: {sent}"
+
+class TestVolkswagenMQBFollowDistance(unittest.TestCase):
+  @staticmethod
+  def car_interface():
+    CP = CarInterface.get_non_essential_params(CAR.SKODA_SUPERB_MK3)
+    CP.openpilotLongitudinalControl = True
+    return CarInterface(CP), CanBus(CP).pt
+
+  def test_distance_switch(self):
+    for switch, button in ((1, "gapDecreaseCruise"), (2, "gapIncreaseCruise"), (3, "gapAdjustCruise")):
+      with self.subTest(switch=switch):
+        CI, bus = self.car_interface()
+        packer = CANPacker("vw_mqb")
+        events = []
+        for frame, value in enumerate((0, switch, switch, 0, 0)):
+          msg = packer.make_can_msg("GRA_ACC_01", bus, {"GRA_Verstellung_Zeitluecke": value})
+          CS = CI.update([(frame * 10000000 + 1, [msg])])
+          events += [(str(be.type), be.pressed) for be in CS.buttonEvents]
+        assert events == [(button, True), (button, False)], f"(button, pressed): {events}"
+
+  def test_cluster_shows_distance_for_4_s_after_a_change(self):
+    CI, bus = self.car_interface()
+    CI.update([])  # sets the stock message values the controller forwards
+    parser = CANParser("vw_mqb", [("ACC_02", 17)], bus)
+
+    def sent_distance(bars, frames):
+      for _ in range(frames):
+        CC = structs.CarControl(hudControl=structs.CarControl.HUDControl(leadDistanceBars=bars))
+        _, msgs = CI.CC.update(CC.as_reader(), CI.CS, 0)
+        parser.update([(CI.CC.frame * 10000000, msgs)])
+      return parser.vl["ACC_02"]["ACC_Gesetzte_Zeitluecke"], parser.vl["ACC_02"]["ACC_Anzeige_Zeitluecke"]
+
+    sent = [
+      ("no change for 5 s", sent_distance(2, 500)),
+      ("0.5 s after a change", sent_distance(5, 50)),
+      ("3.9 s after a change", sent_distance(5, 340)),
+      ("4.2 s after a change", sent_distance(5, 30)),
+    ]
+    assert sent == [
+      ("no change for 5 s", (2, 0)),
+      ("0.5 s after a change", (5, 1)),
+      ("3.9 s after a change", (5, 1)),
+      ("4.2 s after a change", (5, 0)),
+    ], f"(distance, shown): {sent}"
+
+class TestVolkswagenPQFollowDistance(unittest.TestCase):
+  def test_cluster_distance_stops_at_the_third_bar(self):
+    packer = CANPacker("vw_pq")
+    sent = []
+    for distance in range(1, 6):
+      parser = CANParser("vw_pq", [("ACC_GRA_Anzeige", 0)], 0)
+      parser.update([(1, [pqcan.create_acc_hud_control(packer, 0, 0, 50, 0, distance, False)])])
+      sent.append(parser.vl["ACC_GRA_Anzeige"]["ACA_Zeitluecke"])
+    assert sent == [3, 4, 5, 5, 5], f"ACA_Zeitluecke for distances 1 to 5: {sent}"
 
 class TestVolkswagenPlatformConfigs(unittest.TestCase):
   def test_spare_part_fw_pattern(self):

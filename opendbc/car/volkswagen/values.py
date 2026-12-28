@@ -173,7 +173,10 @@ class CarControllerParams:
           Button(structs.CarState.ButtonEvent.Type.accelCruise, "GRA_ACC_01", "GRA_Tip_Hoch", [1]),
           Button(structs.CarState.ButtonEvent.Type.decelCruise, "GRA_ACC_01", "GRA_Tip_Runter", [1]),
           Button(structs.CarState.ButtonEvent.Type.cancel, "GRA_ACC_01", "GRA_Abbrechen", [1]),
-          Button(structs.CarState.ButtonEvent.Type.gapAdjustCruise, "GRA_ACC_01", "GRA_Verstellung_Zeitluecke", [1]),
+          # value names are from the MEB DBC, which defines the same signal
+          Button(structs.CarState.ButtonEvent.Type.gapDecreaseCruise, "GRA_ACC_01", "GRA_Verstellung_Zeitluecke", [1]),  # Dist_minus_1
+          Button(structs.CarState.ButtonEvent.Type.gapIncreaseCruise, "GRA_ACC_01", "GRA_Verstellung_Zeitluecke", [2]),  # Dist_plus_1
+          Button(structs.CarState.ButtonEvent.Type.gapAdjustCruise, "GRA_ACC_01", "GRA_Verstellung_Zeitluecke", [3]),  # Dist_Toggle
         ]
 
       self.LDW_MESSAGES = {
