@@ -195,6 +195,13 @@ class CarController(CarControllerBase):
         can_sends.append(self.CCS.create_acc_hud_control(self.packer_pt, self.CAN.pt, acc_hud_status, set_speed,
                                                          lead_distance, hud_control.leadDistanceBars, show_distance_bars))
 
+    # **** Stock Radar ****************************************************** #
+
+    # panda doesn't forward these two messages to the radar with openpilot longitudinal control
+    if self.CP.openpilotLongitudinalControl and not self.CP.flags & (VolkswagenFlags.PQ | VolkswagenFlags.MLB | VolkswagenFlags.MEB):
+      can_sends.extend(mqbcan.create_radar_acc_buttons(self.packer_pt, self.CAN.cam, frame) for frame in CS.gra_stock_frames)
+      can_sends.extend(mqbcan.create_radar_tsk_status(self.packer_pt, self.CAN.cam, frame) for frame in CS.tsk_stock_frames)
+
     # **** Stock ACC Button Controls **************************************** #
 
     gra_send_ready = self.CP.pcmCruise and CS.gra_stock_values["COUNTER"] != self.gra_acc_counter_last

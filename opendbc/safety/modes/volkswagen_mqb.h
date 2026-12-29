@@ -5,8 +5,10 @@
 #include "opendbc/safety/modes/volkswagen_common.h"
 
 static safety_config volkswagen_mqb_init(uint16_t param) {
-  // Transmit of GRA_ACC_01 is allowed on bus 0 and 2 to keep compatibility with gateway and camera integration
+  // With stock ACC, transmit of GRA_ACC_01 is allowed on bus 0 and 2 to keep compatibility with gateway and camera integration
   // MSG_LH_EPS_03: openpilot needs to replace apparent driver steering input torque to pacify VW Emergency Assist
+  // MSG_GRA_ACC_01, MSG_TSK_06: with openpilot longitudinal, openpilot needs to hide ACC engagement from the stock radar,
+  // which otherwise latches an ACC fault
   static const CanMsg VOLKSWAGEN_MQB_STOCK_TX_MSGS[] = {
     {MSG_HCA_01, 0, 8, .check_relay = true},
     {MSG_GRA_ACC_01, 0, 8, .check_relay = false},
@@ -22,6 +24,8 @@ static safety_config volkswagen_mqb_init(uint16_t param) {
     {MSG_ACC_02, 0, 8, .check_relay = true},
     {MSG_ACC_06, 0, 8, .check_relay = true},
     {MSG_ACC_07, 0, 8, .check_relay = true},
+    {MSG_GRA_ACC_01, 2, 8, .check_relay = true},
+    {MSG_TSK_06, 2, 8, .check_relay = true},
   };
 
   static const RxCheck volkswagen_mqb_rx_checks[] = {
@@ -164,6 +168,21 @@ static bool volkswagen_mqb_tx_hook(const CANPacket_t *msg) {
   if ((msg->addr == MSG_GRA_ACC_01) && !safety.controls_allowed) {
     // disallow resume and set: bits 16 and 19
     if ((msg->data[2] & 0x9U) != 0U) {
+      tx = false;
+    }
+  }
+
+  // The stock radar may only be told that ACC is not engaged and that no stalk button is pressed
+  if (safety_setup.volkswagen_longitudinal && (msg->addr == MSG_GRA_ACC_01)) {
+    // Signals: GRA_Abbrechen, GRA_Limiter, GRA_Tip_[Setzen|Hoch|Runter|Wiederaufnahme], GRA_Verstellung_Zeitluecke, GRA_Tip_Stufe_2
+    if (GET_BIT(msg, 13U) || GET_BIT(msg, 15U) || ((msg->data[2] & 0x3FU) != 0U) || GET_BIT(msg, 27U)) {
+      tx = false;
+    }
+  }
+  if (msg->addr == MSG_TSK_06) {
+    // Signal: TSK_06.TSK_Status
+    uint8_t tsk_status = msg->data[3] & 0x7U;
+    if ((tsk_status == 3U) || (tsk_status == 4U) || (tsk_status == 5U)) {
       tx = false;
     }
   }

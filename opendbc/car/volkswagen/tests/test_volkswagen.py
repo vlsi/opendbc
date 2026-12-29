@@ -4,6 +4,7 @@ import unittest
 
 from opendbc.can import CANPacker, CANParser
 from opendbc.car import DT_CTRL, structs
+from opendbc.car.can_definitions import CanData
 from opendbc.car.structs import CarParams
 from opendbc.car.volkswagen import pqcan
 from opendbc.car.volkswagen.carcontroller import HCAMitigation
@@ -114,6 +115,89 @@ class TestVolkswagenMQBFollowDistance(unittest.TestCase):
       ("3.9 s after a change", (5, 1)),
       ("4.2 s after a change", (5, 0)),
     ], f"(distance, shown): {sent}"
+
+class TestVolkswagenMQBRadarMessages(unittest.TestCase):
+  GRA_ACC_01, TSK_06 = 0x12B, 0x120
+
+  @staticmethod
+  def sent_to_radar(*updates, openpilot_long=True):
+    """
+    Run one control cycle per list of received frames and return the frames that each cycle sends to the radar bus.
+
+    A cycle without frames runs first, because CANParser ignores a message until CarState has read it once.
+    """
+    CP = CarInterface.get_non_essential_params(CAR.SKODA_SUPERB_MK3)
+    CP.networkLocation = structs.CarParams.NetworkLocation.gateway
+    CP.openpilotLongitudinalControl = openpilot_long
+    CP.pcmCruise = not openpilot_long
+    CI, CAN = CarInterface(CP), CanBus(CP)
+    CC = structs.CarControl().as_reader()
+
+    sent = []
+    for i, frames in enumerate([[], *updates]):
+      CI.update([(i * 10000000, [CanData(addr, bytes.fromhex(dat), CAN.pt) for addr, dat in frames])])
+      _, msgs = CI.CC.update(CC, CI.CS, 0)
+      sent.append([(addr, dat.hex()) for addr, dat, bus in msgs if bus == CAN.cam])
+    return sent
+
+  def test_radar_sees_standby_and_no_stalk_press(self):
+    # Recorded on a 2018 Superb Mk3. Expected frames are recorded ones with the same counter.
+    for name, addr, received, expected in (
+      ("standby", self.TSK_06, "1e0300020008ff21", "1e0300020008ff21"),
+      ("engaged", self.TSK_06, "c903000300085320", "1e0300020008ff21"),
+      ("engaged, braking", self.TSK_06, "4cd3005300082820", "1e0300020008ff21"),
+      ("disengaging, braking", self.TSK_06, "5fb306550008ff21", "1e0300020008ff21"),
+      ("stalk at rest", self.GRA_ACC_01, "b81d801200000000", "b81d801200000000"),
+      ("stalk up", self.GRA_ACC_01, "7f1d821200000000", "b81d801200000000"),
+      ("stalk down", self.GRA_ACC_01, "191d841200000000", "b81d801200000000"),
+    ):
+      with self.subTest(name):
+        self.assertEqual(self.sent_to_radar([(addr, received)]), [[], [(addr, expected)]])
+
+  def test_radar_sees_no_press_of_any_stalk_button(self):
+    packer = CANPacker("vw_mqb")
+    released = packer.make_can_msg("GRA_ACC_01", 0, {"COUNTER": 5, "GRA_Hauptschalter": 1})[1].hex()
+    for signal, value in (("GRA_Abbrechen", 1), ("GRA_Limiter", 1), ("GRA_Tip_Setzen", 1), ("GRA_Tip_Wiederaufnahme", 1),
+                          ("GRA_Verstellung_Zeitluecke", 1), ("GRA_Verstellung_Zeitluecke", 2), ("GRA_Tip_Stufe_2", 1)):
+      with self.subTest(signal, value=value):
+        pressed = packer.make_can_msg("GRA_ACC_01", 0, {"COUNTER": 5, "GRA_Hauptschalter": 1, signal: value})[1].hex()
+        self.assertEqual(self.sent_to_radar([(self.GRA_ACC_01, pressed)]), [[], [(self.GRA_ACC_01, released)]])
+
+  def test_radar_sees_main_switch_and_stalk_type(self):
+    frame = CANPacker("vw_mqb").make_can_msg("GRA_ACC_01", 0, {"COUNTER": 5, "GRA_Hauptschalter": 1, "GRA_Typ_Hauptschalter": 1, "GRA_Codierung": 1,
+                                                               "GRA_Fehler": 1, "GRA_Typ468": 2, "GRA_ButtonTypeInfo": 2})[1].hex()
+    self.assertEqual(self.sent_to_radar([(self.GRA_ACC_01, frame)]), [[], [(self.GRA_ACC_01, frame)]])
+
+  def test_radar_sees_standby_while_gas_overrides_acc(self):
+    override = CANPacker("vw_mqb").make_can_msg("TSK_06", 0, {"COUNTER": 3, "TSK_Status": 4, "TSK_Hauptschalter_GRA_ACC": 2,
+                                                              "TSK_ax_Getriebe_02": 0, "TSK_zul_Regelabw": 0.192})[1].hex()
+    self.assertEqual(self.sent_to_radar([(self.TSK_06, override)]), [[], [(self.TSK_06, "1e0300020008ff21")]])
+
+  def test_radar_sees_main_switch_and_faults(self):
+    packer = CANPacker("vw_mqb")
+    for status in (0, 1, 6, 7):
+      with self.subTest(status=status):
+        frame = packer.make_can_msg("TSK_06", 0, {"COUNTER": 5, "TSK_Status": status, "TSK_Radbremsmom": 80})[1].hex()
+        self.assertEqual(self.sent_to_radar([(self.TSK_06, frame)]), [[], [(self.TSK_06, frame)]])
+
+  def test_radar_gets_each_received_frame_once(self):
+    packer = CANPacker("vw_mqb")
+    for name, addr in (("TSK_06", self.TSK_06), ("GRA_ACC_01", self.GRA_ACC_01)):
+      with self.subTest(name):
+        first, second, third = [(addr, packer.make_can_msg(name, 0, {"COUNTER": counter})[1].hex()) for counter in range(3)]
+        self.assertEqual(self.sent_to_radar([first], [], [second, third], []), [[], [first], [], [second, third], []])
+
+  def test_radar_gets_both_messages_received_in_one_update(self):
+    received = [(self.TSK_06, "c903000300085320"), (self.GRA_ACC_01, "7f1d821200000000")]
+    self.assertCountEqual(self.sent_to_radar(received)[1], [(self.TSK_06, "1e0300020008ff21"), (self.GRA_ACC_01, "b81d801200000000")])
+
+  def test_radar_gets_both_frames_when_acc_disengages_within_an_update(self):
+    engaged, standby = (self.TSK_06, "c903000300085320"), (self.TSK_06, CANPacker("vw_mqb").make_can_msg("TSK_06", 0, {"COUNTER": 4, "TSK_Status": 2})[1].hex())
+    self.assertEqual(self.sent_to_radar([engaged, standby]), [[], [(self.TSK_06, "1e0300020008ff21"), standby]])
+
+  def test_nothing_is_sent_to_the_radar_with_stock_long(self):
+    received = [(self.TSK_06, "c903000300085320"), (self.GRA_ACC_01, "7f1d821200000000")]
+    self.assertEqual(self.sent_to_radar(received, openpilot_long=False), [[], []])
 
 class TestVolkswagenPQFollowDistance(unittest.TestCase):
   def test_cluster_distance_stops_at_the_third_bar(self):

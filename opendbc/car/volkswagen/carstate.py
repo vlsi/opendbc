@@ -46,6 +46,12 @@ class CarState(CarStateBase):
 
     return button_events
 
+  @staticmethod
+  def received_frames(cp, name: str) -> list[dict[str, float]]:
+    """Return the signal values of every valid frame of a message received in this update."""
+    signals = cp.vl_all[name]
+    return [dict(zip(signals, values, strict=True)) for values in zip(*signals.values(), strict=True)]
+
   def update(self, can_parsers) -> structs.CarState:
     pt_cp = can_parsers[Bus.pt]
     cam_cp = can_parsers[Bus.cam]
@@ -138,6 +144,8 @@ class CarState(CarStateBase):
     self.eps_stock_values = pt_cp.vl["LH_EPS_03"]
     self.ldw_stock_values = cam_cp.vl["LDW_02"] if self.CP.networkLocation == NetworkLocation.fwdCamera else {}
     self.gra_stock_values = pt_cp.vl["GRA_ACC_01"]
+    self.gra_stock_frames = self.received_frames(pt_cp, "GRA_ACC_01")
+    self.tsk_stock_frames = self.received_frames(pt_cp, "TSK_06")
 
     ret.buttonEvents = self.create_button_events(pt_cp, self.CCP.BUTTONS)
 

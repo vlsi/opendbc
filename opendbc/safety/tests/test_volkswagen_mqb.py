@@ -9,9 +9,10 @@ MAX_ACCEL = 2.0
 MIN_ACCEL = -3.5
 
 MSG_LH_EPS_03 = 0x9F    # RX from EPS, for driver steering torque
+MSG_TSK_06 = 0x120      # RX from ECU, for ACC status from drivetrain coordinator; TX by OP to the stock radar
 MSG_ACC_06 = 0x122      # TX by OP, ACC control instructions to the drivetrain coordinator
 MSG_HCA_01 = 0x126      # TX by OP, Heading Control Assist steering torque
-MSG_GRA_ACC_01 = 0x12B  # TX by OP, ACC control buttons for cancel/resume
+MSG_GRA_ACC_01 = 0x12B  # TX by OP, ACC control buttons for cancel/resume; copy without presses to the stock radar
 MSG_ACC_07 = 0x12E      # TX by OP, ACC control instructions to the drivetrain coordinator
 MSG_ACC_02 = 0x30C      # TX by OP, ACC HUD data to the instrument cluster
 MSG_LDW_02 = 0x397      # TX by OP, Lane line recognition and text alerts
@@ -135,9 +136,11 @@ class TestVolkswagenMqbLongSafety(TestVolkswagenMqbSafetyBase):
   SAFETY_MODEL = CarParams.SafetyModel.volkswagen
   SAFETY_PARAM = VolkswagenSafetyFlags.LONG_CONTROL
 
-  TX_MSGS = [[MSG_HCA_01, 0], [MSG_LDW_02, 0], [MSG_LH_EPS_03, 2], [MSG_ACC_02, 0], [MSG_ACC_06, 0], [MSG_ACC_07, 0]]
-  FWD_BLACKLISTED_ADDRS = {0: [MSG_LH_EPS_03], 2: [MSG_HCA_01, MSG_LDW_02, MSG_ACC_02, MSG_ACC_06, MSG_ACC_07]}
-  RELAY_MALFUNCTION_ADDRS = {0: (MSG_HCA_01, MSG_LDW_02, MSG_ACC_02, MSG_ACC_06, MSG_ACC_07), 2: (MSG_LH_EPS_03,)}
+  TX_MSGS = [[MSG_HCA_01, 0], [MSG_LDW_02, 0], [MSG_LH_EPS_03, 2], [MSG_ACC_02, 0], [MSG_ACC_06, 0], [MSG_ACC_07, 0],
+             [MSG_GRA_ACC_01, 2], [MSG_TSK_06, 2]]
+  FWD_BLACKLISTED_ADDRS = {0: [MSG_LH_EPS_03, MSG_GRA_ACC_01, MSG_TSK_06], 2: [MSG_HCA_01, MSG_LDW_02, MSG_ACC_02, MSG_ACC_06, MSG_ACC_07]}
+  RELAY_MALFUNCTION_ADDRS = {0: (MSG_HCA_01, MSG_LDW_02, MSG_ACC_02, MSG_ACC_06, MSG_ACC_07),
+                             2: (MSG_LH_EPS_03, MSG_GRA_ACC_01, MSG_TSK_06)}
   INACTIVE_ACCEL = 3.01
 
   # stock cruise controls are entirely bypassed under openpilot longitudinal control
@@ -162,6 +165,35 @@ class TestVolkswagenMqbLongSafety(TestVolkswagenMqbSafetyBase):
       self.assertFalse(self.safety.get_controls_allowed(), f"controls allowed on {button} rising edge")
       self._rx(self._gra_acc_01_msg(bus=0))
       self.assertTrue(self.safety.get_controls_allowed(), f"controls not allowed on {button} falling edge")
+
+  def test_radar_is_never_sent_a_stalk_press(self):
+    for name, values, allowed in (
+      ("no press", {}, True),
+      ("main switch on", {"GRA_Hauptschalter": 1}, True),
+      ("stalk at rest on a Superb Mk3", {"GRA_Hauptschalter": 1, "GRA_Codierung": 2, "GRA_Typ468": 1, "GRA_ButtonTypeInfo": 1}, True),
+      ("other stalk type, faulted", {"GRA_Typ_Hauptschalter": 1, "GRA_Codierung": 1, "GRA_Fehler": 1, "GRA_Typ468": 2,
+                                     "GRA_ButtonTypeInfo": 2}, True),
+      ("cancel", {"GRA_Abbrechen": 1}, False),
+      ("limiter", {"GRA_Limiter": 1}, False),
+      ("set", {"GRA_Tip_Setzen": 1}, False),
+      ("up", {"GRA_Tip_Hoch": 1}, False),
+      ("down", {"GRA_Tip_Runter": 1}, False),
+      ("resume", {"GRA_Tip_Wiederaufnahme": 1}, False),
+      ("distance closer", {"GRA_Verstellung_Zeitluecke": 1}, False),
+      ("distance farther", {"GRA_Verstellung_Zeitluecke": 2}, False),
+      ("second detent", {"GRA_Tip_Stufe_2": 1}, False),
+    ):
+      for controls_allowed in (False, True):
+        with self.subTest(name, controls_allowed=controls_allowed):
+          self.safety.set_controls_allowed(controls_allowed)
+          self.assertEqual(allowed, self._tx(self.packer.make_can_msg_safety("GRA_ACC_01", 2, values)))
+
+  def test_radar_is_never_sent_an_engaged_tsk_status(self):
+    for status, allowed in ((0, True), (1, True), (2, True), (3, False), (4, False), (5, False), (6, True), (7, True)):
+      for controls_allowed in (False, True):
+        with self.subTest(status=status, controls_allowed=controls_allowed):
+          self.safety.set_controls_allowed(controls_allowed)
+          self.assertEqual(allowed, self._tx(self.packer.make_can_msg_safety("TSK_06", 2, {"TSK_Status": status})))
 
   def test_main_switch(self):
     # Disable as soon as main switch turns off

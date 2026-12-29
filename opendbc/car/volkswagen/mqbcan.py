@@ -59,7 +59,7 @@ def create_acc_buttons_control(packer, bus, gra_stock_values, cancel=False, resu
     "GRA_Hauptschalter",           # ACC button, on/off
     "GRA_Typ_Hauptschalter",       # ACC main button type
     "GRA_Codierung",               # ACC button configuration/coding
-    "GRA_Tip_Stufe_2",             # unknown related to stalk type
+    "GRA_Tip_Stufe_2",             # stalk pressed to the second detent, per the MEB DBC
     "GRA_ButtonTypeInfo",          # unknown related to stalk type
   ]}
 
@@ -70,6 +70,41 @@ def create_acc_buttons_control(packer, bus, gra_stock_values, cancel=False, resu
   })
 
   return packer.make_can_msg("GRA_ACC_01", bus, values)
+
+
+def create_radar_acc_buttons(packer, bus, gra_stock_values):
+  """Copy GRA_ACC_01 for the stock radar with every stalk press removed, so that it does not engage on its own."""
+  values = {s: v for s, v in gra_stock_values.items() if s != "CHECKSUM"}
+  values.update({
+    "GRA_Abbrechen": 0,
+    "GRA_Limiter": 0,
+    "GRA_Tip_Setzen": 0,
+    "GRA_Tip_Hoch": 0,
+    "GRA_Tip_Runter": 0,
+    "GRA_Tip_Wiederaufnahme": 0,
+    "GRA_Verstellung_Zeitluecke": 0,
+    "GRA_Tip_Stufe_2": 0,
+  })
+  return packer.make_can_msg("GRA_ACC_01", bus, values)
+
+
+def create_radar_tsk_status(packer, bus, tsk_stock_values):
+  """
+  Copy TSK_06 for the stock radar, with an engaged drivetrain coordinator shown as standby.
+
+  If the radar and TSK_06 disagree for about 0.2 s about whether ACC is engaged, the radar latches an ACC fault that
+  lasts until the ignition is switched off. The other replaced signals hold the values that TSK_06 always carries in standby.
+  """
+  values = {s: v for s, v in tsk_stock_values.items() if s != "CHECKSUM"}
+  if values["TSK_Status"] in (3, 4, 5):
+    values.update({
+      "TSK_Status": 2,
+      "TSK_Radbremsmom": 0,
+      "TSK_Standby_Anf_ESP": 0,
+      "TSK_Freig_Verzoeg_Anf": 0,
+      "TSK_ax_Getriebe_02": 10.248,  # no request
+    })
+  return packer.make_can_msg("TSK_06", bus, values)
 
 
 def acc_control_value(main_switch_on, acc_faulted, long_active):
