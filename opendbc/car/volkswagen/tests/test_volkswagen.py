@@ -199,6 +199,31 @@ class TestVolkswagenMQBRadarMessages(unittest.TestCase):
     received = [(self.TSK_06, "c903000300085320"), (self.GRA_ACC_01, "7f1d821200000000")]
     self.assertEqual(self.sent_to_radar(received, openpilot_long=False), [[], []])
 
+class TestVolkswagenMQBTakeoverFromRadar(unittest.TestCase):
+  def test_acc_counters_continue_from_the_radar(self):
+    CP = CarInterface.get_non_essential_params(CAR.SKODA_SUPERB_MK3)
+    CP.networkLocation = structs.CarParams.NetworkLocation.gateway
+    CP.openpilotLongitudinalControl = True
+    CI, CAN, packer = CarInterface(CP), CanBus(CP), CANPacker("vw_mqb")
+    CC = structs.CarControl().as_reader()
+    CI.update([])  # CANParser ignores a message until CarState has read it once
+
+    def radar_sends(acc_02, acc_06):
+      counters = {"ACC_02": acc_02, "ACC_06": acc_06}
+      CI.update([(1, [packer.make_can_msg(name, CAN.cam, {"COUNTER": counter}) for name, counter in counters.items()])])
+
+    radar_sends(3, 8)
+    radar_sends(4, 9)
+    sent = {"ACC_02": [], "ACC_06": [], "ACC_07": []}
+    for frame in range(18):
+      for addr, dat, bus in CI.CC.update(CC, CI.CS, 0)[1]:
+        name = packer.dbc.addr_to_msg[addr].name
+        if bus == CAN.pt and name in sent:
+          sent[name].append(dat[1] & 0xF)
+      radar_sends((5 + frame) % 16, (10 + frame) % 16)
+    self.assertEqual(sent, {"ACC_02": [5, 6, 7], "ACC_06": [10, 11, 12, 13, 14, 15, 0, 1, 2], "ACC_07": [0, 1, 2, 3, 4, 5, 6, 7, 8]},
+                     "continuing ACC_07 would make another radar message required for a valid CAN state")
+
 class TestVolkswagenPQFollowDistance(unittest.TestCase):
   def test_cluster_distance_stops_at_the_third_bar(self):
     packer = CANPacker("vw_pq")

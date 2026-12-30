@@ -21,6 +21,7 @@ class CarState(CarStateBase):
     self.upscale_lead_car_signal = False
     self.eps_stock_values = False
     self.acc_type = 0
+    self.acc_stock_counters: dict[str, int] = {}
     self.travel_assist_available = False
     self.curvature_meas = 0.
 
@@ -113,6 +114,7 @@ class CarState(CarStateBase):
     ret.stockAeb = bool(ext_cp.vl["ACC_10"]["ANB_Teilbremsung_Freigabe"]) or bool(ext_cp.vl["ACC_10"]["ANB_Zielbremsung_Freigabe"])
 
     self.acc_type = ext_cp.vl["ACC_06"]["ACC_Typ"]
+    self.acc_stock_counters = {name: int(ext_cp.vl[name]["COUNTER"]) for name in ("ACC_02", "ACC_06")}
     self.esp_hold_confirmation = bool(pt_cp.vl["ESP_21"]["ESP_Haltebestaetigung"])
     acc_limiter_mode = ext_cp.vl["ACC_02"]["ACC_Gesetzte_Zeitluecke"] == 0
     speed_limiter_mode = bool(pt_cp.vl["TSK_06"]["TSK_Limiter_ausgewaehlt"])

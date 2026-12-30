@@ -135,6 +135,11 @@ class CarController(CarControllerBase):
     # **** Acceleration Controls ******************************************** #
 
     if self.CP.openpilotLongitudinalControl:
+      if self.frame == 0:
+        # The instrument cluster can set KBI_Konsistenz_ACC when the message counters jump as openpilot takes over from the radar
+        for name, counter in CS.acc_stock_counters.items():
+          self.packer_pt.counters[self.packer_pt.dbc.name_to_msg[name].address] = (counter + 1) % 16
+
       if self.frame % self.CCP.ACC_CONTROL_STEP == 0:
         if self.CP.flags & VolkswagenFlags.MEB:
           accel = float(np.clip(actuators.accel, self.CCP.ACCEL_MIN, self.CCP.ACCEL_MAX))
