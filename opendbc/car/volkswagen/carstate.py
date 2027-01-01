@@ -113,6 +113,11 @@ class CarState(CarStateBase):
     ret.stockFcw = bool(ext_cp.vl["ACC_10"]["AWV2_Freigabe"])
     ret.stockAeb = bool(ext_cp.vl["ACC_10"]["ANB_Teilbremsung_Freigabe"]) or bool(ext_cp.vl["ACC_10"]["ANB_Zielbremsung_Freigabe"])
 
+    if self.CP.openpilotLongitudinalControl and self.CP.networkLocation == NetworkLocation.gateway:
+      # The radar computes the accel to follow its target in standby too, 3.02 m/s^2 means it has no target
+      follow_accel = ext_cp.vl["ACC_07"]["ACC_Folgebeschl"]
+      ret.stockAccBrakeRequest = min(follow_accel, 0.) if ext_cp.vl["ACC_06"]["ACC_Status_ACC"] == 2 else 0.
+
     self.acc_type = ext_cp.vl["ACC_06"]["ACC_Typ"]
     self.acc_stock_counters = {name: int(ext_cp.vl[name]["COUNTER"]) for name in ("ACC_02", "ACC_06")}
     self.esp_hold_confirmation = bool(pt_cp.vl["ESP_21"]["ESP_Haltebestaetigung"])
@@ -438,6 +443,12 @@ class CarState(CarStateBase):
     if CP.flags & VolkswagenFlags.STOCK_HCA_PRESENT:
       cam_messages += [
         ("HCA_01", 1),  # From R242 Driver assistance camera, 50Hz if steering/1Hz if not
+      ]
+    if not CP.flags & VolkswagenFlags.MLB and CP.openpilotLongitudinalControl and CP.networkLocation == NetworkLocation.gateway:
+      cam_messages += [
+        # From the radar. The set rates keep the 10 s default timeout from holding an old brake request.
+        ("ACC_06", 50),
+        ("ACC_07", 50),
       ]
 
     return {

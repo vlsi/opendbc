@@ -3,7 +3,7 @@ import re
 import unittest
 
 from opendbc.can import CANPacker, CANParser
-from opendbc.car import DT_CTRL, structs
+from opendbc.car import Bus, DT_CTRL, structs
 from opendbc.car.can_definitions import CanData
 from opendbc.car.structs import CarParams
 from opendbc.car.volkswagen import pqcan
@@ -199,6 +199,54 @@ class TestVolkswagenMQBRadarMessages(unittest.TestCase):
     received = [(self.TSK_06, "c903000300085320"), (self.GRA_ACC_01, "7f1d821200000000")]
     self.assertEqual(self.sent_to_radar(received, openpilot_long=False), [[], []])
 
+class TestVolkswagenMQBRadarBrakeRequest(unittest.TestCase):
+  @staticmethod
+  def brake_request(follow_accel, acc_status, openpilot_long=True, network_location=structs.CarParams.NetworkLocation.gateway):
+    CP = CarInterface.get_non_essential_params(CAR.SKODA_SUPERB_MK3)
+    CP.networkLocation = network_location
+    CP.openpilotLongitudinalControl = openpilot_long
+    CI, CAN, packer = CarInterface(CP), CanBus(CP), CANPacker("vw_mqb")
+    CI.update([])  # CANParser ignores a message until CarState has read it once
+    radar_bus = CAN.cam if network_location == structs.CarParams.NetworkLocation.gateway else CAN.pt
+    frames = [packer.make_can_msg("ACC_06", radar_bus, {"ACC_Status_ACC": acc_status}),
+              packer.make_can_msg("ACC_07", radar_bus, {"ACC_Folgebeschl": follow_accel})]
+    return round(CI.update([(1, frames)]).stockAccBrakeRequest, 2)
+
+  def test_request_is_the_braking_of_a_radar_in_standby(self):
+    for name, follow_accel, acc_status, expected in (
+      ("braking", -1.6, 2, -1.6),
+      ("slight braking", -0.04, 2, -0.04),
+      ("accelerating after its target", 0.5, 2, 0.),
+      ("no target", 3.02, 2, 0.),
+      ("main switch off", -1.6, 0, 0.),
+      ("starting up", -1.6, 1, 0.),
+      ("controlling", -1.6, 3, 0.),
+      ("temporary fault", -1.6, 6, 0.),
+      ("permanent fault", -1.6, 7, 0.),
+    ):
+      with self.subTest(name):
+        self.assertEqual(self.brake_request(follow_accel, acc_status), expected)
+
+  def test_no_request_with_stock_long(self):
+    self.assertEqual(self.brake_request(-1.6, 2, openpilot_long=False), 0.)
+
+  def test_no_request_with_a_camera_harness(self):
+    self.assertEqual(self.brake_request(-1.6, 2, network_location=structs.CarParams.NetworkLocation.fwdCamera), 0.)
+
+  def test_radar_bus_is_invalid_once_the_request_or_its_status_stops(self):
+    for name, stopped, expected in (("both sent for 0.5 s", None, True), ("request stops after 0.02 s", "ACC_07", False),
+                                    ("status stops after 0.02 s", "ACC_06", False)):
+      with self.subTest(name):
+        CP = CarInterface.get_non_essential_params(CAR.SKODA_SUPERB_MK3)
+        CP.networkLocation = structs.CarParams.NetworkLocation.gateway
+        CP.openpilotLongitudinalControl = True
+        CI, CAN, packer = CarInterface(CP), CanBus(CP), CANPacker("vw_mqb")
+        CI.update([])  # CANParser ignores a message until CarState has read it once
+        for frame in range(50):
+          names = [msg for msg in ("ACC_02", "ACC_06", "ACC_07", "ACC_10") if msg != stopped or frame < 2]
+          CI.update([((frame + 1) * 10000000, [packer.make_can_msg(msg, CAN.cam, {"COUNTER": frame % 16}) for msg in names])])
+        self.assertEqual(CI.can_parsers[Bus.cam].can_valid, expected)
+
 class TestVolkswagenMQBTakeoverFromRadar(unittest.TestCase):
   def test_acc_counters_continue_from_the_radar(self):
     CP = CarInterface.get_non_essential_params(CAR.SKODA_SUPERB_MK3)
@@ -222,7 +270,7 @@ class TestVolkswagenMQBTakeoverFromRadar(unittest.TestCase):
           sent[name].append(dat[1] & 0xF)
       radar_sends((5 + frame) % 16, (10 + frame) % 16)
     self.assertEqual(sent, {"ACC_02": [5, 6, 7], "ACC_06": [10, 11, 12, 13, 14, 15, 0, 1, 2], "ACC_07": [0, 1, 2, 3, 4, 5, 6, 7, 8]},
-                     "continuing ACC_07 would make another radar message required for a valid CAN state")
+                     "continuing ACC_07 would make it required for a valid CAN state on every MQB car")
 
 class TestVolkswagenPQFollowDistance(unittest.TestCase):
   def test_cluster_distance_stops_at_the_third_bar(self):

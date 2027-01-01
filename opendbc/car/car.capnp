@@ -196,6 +196,7 @@ struct CarState {
   stockAeb @30 :Bool;
   stockLkas @59 :Bool;
   stockFcw @31 :Bool;
+  stockAccBrakeRequest @62 :Float32;  # accel the stock ACC requests to follow its target while it is in standby, m/s^2, 0 when it is not braking
   espDisabled @32 :Bool;
   accFaulted @42 :Bool;
   carFaultedNonCritical @47 :Bool;  # some ECU is faulted, but car remains controllable
