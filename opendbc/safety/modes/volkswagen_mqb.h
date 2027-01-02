@@ -155,7 +155,9 @@ static bool volkswagen_mqb_tx_hook(const CANPacket_t *msg) {
       desired_accel = from_offset(((GET_BYTES_LE(msg, 6, 2) >> 5) & 0x7FFU) * 5U, 7220);
     }
 
-    const bool accel_violation = longitudinal_accel_checks(desired_accel, VOLKSWAGEN_MQB_LONG_LIMITS);
+    // ACC stays engaged with a neutral request while the driver overrides it with the gas pedal
+    const bool gas_override = safety.controls_allowed && safety.gas_pressed_prev && (desired_accel == 0);
+    const bool accel_violation = longitudinal_accel_checks(desired_accel, VOLKSWAGEN_MQB_LONG_LIMITS) && !gas_override;
     violation = violation || accel_violation;
 
     if (violation) {

@@ -107,11 +107,11 @@ def create_radar_tsk_status(packer, bus, tsk_stock_values):
   return packer.make_can_msg("TSK_06", bus, values)
 
 
-def acc_control_value(main_switch_on, acc_faulted, long_active):
+def acc_control_value(main_switch_on, acc_faulted, long_active, overridden):
   if acc_faulted:
     acc_control = 6
   elif long_active:
-    acc_control = 3
+    acc_control = 4 if overridden else 3
   elif main_switch_on:
     acc_control = 2
   else:
@@ -120,9 +120,9 @@ def acc_control_value(main_switch_on, acc_faulted, long_active):
   return acc_control
 
 
-def acc_hud_status_value(main_switch_on, acc_faulted, long_active):
-  # TODO: happens to resemble the ACC control value for now, but extend this for init/gas override later
-  return acc_control_value(main_switch_on, acc_faulted, long_active)
+def acc_hud_status_value(main_switch_on, acc_faulted, long_active, overridden):
+  # TODO: happens to resemble the ACC control value for now, but extend this for init later
+  return acc_control_value(main_switch_on, acc_faulted, long_active, overridden)
 
 
 def accel_jerk_limit(v_ego, a_ego):

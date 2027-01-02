@@ -72,6 +72,109 @@ class TestVolkswagenMQBAccelJerkLimit(unittest.TestCase):
     sent = self.sent_jerk_limits(35., 0., long_active=False)
     assert sent == (0., 0.), f"(upward, downward) limit: {sent}"
 
+class TestVolkswagenMQBGasOverride(unittest.TestCase):
+  PID, STOPPING, OFF = (getattr(structs.CarControl.Actuators.LongControlState, state) for state in ("pid", "stopping", "off"))
+
+  @staticmethod
+  def sent(name, signals, cycles, v_ego=20., esp_hold=False):
+    """
+    Run one 10 ms control cycle per (TSK_Status, gas pressed, enabled, longActive, longControlState) with a request of -1.6 m/s^2.
+
+    Returns the values of the signals in each message with that name that was sent.
+    """
+    CP = CarInterface.get_non_essential_params(CAR.SKODA_SUPERB_MK3)
+    CP.openpilotLongitudinalControl = True
+    CI, pt, packer = CarInterface(CP), CanBus(CP).pt, CANPacker("vw_mqb")
+    CI.update([])  # CANParser ignores a message until CarState has read it once
+    parser = CANParser("vw_mqb", [(name, 0)], pt)
+    addr = packer.dbc.name_to_msg[name].address
+
+    sent = []
+    for i, (tsk_status, gas, enabled, long_active, state) in enumerate(cycles, start=1):
+      CI.update([(i * 10000000, [packer.make_can_msg("TSK_06", pt, {"TSK_Status": tsk_status}),
+                                 packer.make_can_msg("Motor_20", pt, {"MO_Fahrpedalrohwert_01": 0.4 if gas else 0}),
+                                 packer.make_can_msg("ESP_21", pt, {"ESP_Haltebestaetigung": esp_hold})])])
+      CI.CS.out.vEgo = v_ego
+      CC = structs.CarControl(enabled=enabled, longActive=long_active)
+      CC.actuators.accel = -1.6 if long_active else 0.
+      CC.actuators.longControlState = state
+      _, msgs = CI.CC.update(CC.as_reader(), CI.CS, 0)
+      msgs = [msg for msg in msgs if msg[0] == addr and msg[2] == pt]
+      if msgs:
+        parser.update([(i * 10000000, msgs)])
+        sent.append(tuple(round(parser.vl[name][signal], 2) for signal in signals))
+    return sent
+
+  def test_acc_stays_engaged_with_a_neutral_request_from_press_to_release(self):
+    engaged, overriding = (True, True, self.PID), (True, False, self.OFF)
+    cycles = [
+      (3, False, *engaged), (3, False, *engaged),
+      (3, True, *engaged), (3, True, *overriding),  # longActive and the drivetrain follow the pedal later
+      (4, True, *overriding), (4, True, *overriding),
+      (4, False, *overriding), (4, False, *overriding),
+      (3, False, *overriding), (3, False, *engaged),
+      (3, False, *engaged), (3, False, *engaged),
+    ]
+    for name in ("ACC_06", "ACC_07"):
+      with self.subTest(name):
+        self.assertEqual([accel for accel, in self.sent(name, ["ACC_Sollbeschleunigung_02"], cycles)], [-1.6, 0., 0., 0., 0., -1.6])
+    self.assertEqual([status for status, in self.sent("ACC_06", ["ACC_Status_ACC"], cycles)], [3, 3, 4, 4, 3, 3])
+
+  def test_acc_stays_engaged_for_a_press_shorter_than_the_message_period(self):
+    cycles = [(3, False, True, True, self.PID), (3, True, True, True, self.PID), (3, False, True, False, self.OFF),
+              (3, False, True, True, self.PID), (3, False, True, True, self.PID)]
+    self.assertEqual(self.sent("ACC_06", ["ACC_Status_ACC", "ACC_Sollbeschleunigung_02"], cycles), [(3, -1.6), (3, 0.), (3, -1.6)])
+
+  def test_acc_stays_engaged_when_long_active_drops_after_the_release(self):
+    cycles = [(3, True, True, True, self.PID)] * 2 + [(3, False, True, True, self.PID)] * 2 + \
+             [(3, False, True, False, self.OFF)] * 2 + [(3, False, True, True, self.PID)]
+    self.assertEqual(self.sent("ACC_06", ["ACC_Status_ACC", "ACC_Sollbeschleunigung_02"], cycles), [(3, 0.), (3, -1.6), (3, 0.), (3, -1.6)])
+
+  def test_status_follows_the_drivetrain(self):
+    for name, tsk_status, gas, enabled, long_active, expected in (
+      ("gas pressed, drivetrain in standby", 2, True, True, False, (3, 0.)),
+      ("gas pressed, drivetrain regulates", 3, True, True, False, (3, 0.)),
+      ("gas pressed, drivetrain overridden", 4, True, True, False, (4, 0.)),
+      ("gas released, drivetrain still overridden", 4, False, True, True, (4, -1.6)),
+      ("gas pressed, drivetrain faulted", 6, True, True, False, (6, 0.)),
+      ("gas pressed, disengaged", 4, True, False, False, (2, 3.01)),
+      ("no gas, disengaged", 2, False, False, False, (2, 3.01)),
+      ("gas released, longActive not back yet", 3, False, True, False, (3, 0.)),
+    ):
+      with self.subTest(name):
+        cycles = [(tsk_status, gas, enabled, long_active, self.PID if long_active else self.OFF)]
+        self.assertEqual(self.sent("ACC_06", ["ACC_Status_ACC", "ACC_Sollbeschleunigung_02"], cycles), [expected])
+        self.assertEqual(self.sent("ACC_02", ["ACC_Status_Anzeige"], cycles), [(expected[0],)])
+
+  def test_disengaging_with_the_gas_pressed_ends_the_override(self):
+    cycles = [(4, True, True, False, self.OFF)] * 2 + [(4, True, False, False, self.OFF)] * 2
+    self.assertEqual(self.sent("ACC_06", ["ACC_Status_ACC"], cycles), [(4,), (2,)])
+
+  def test_other_signals_are_those_of_an_engaged_acc(self):
+    cycles = [(4, True, True, False, self.OFF)]
+    acc_06 = ["ACC_StartStopp_Info", "ACC_neg_Sollbeschl_Grad_02", "ACC_pos_Sollbeschl_Grad_02", "ACC_Anfahren", "ACC_Anhalten"]
+    self.assertEqual(self.sent("ACC_06", acc_06, cycles), [(1, 4., 0.6, 0, 0)])
+    self.assertEqual(self.sent("ACC_07", ["ACC_Freilauf_Info", "ACC_Anforderung_HMS", "ACC_Folgebeschl"], cycles), [(2, 0, 3.02)])
+
+  def test_standstill_hold_release(self):
+    start, no_hold, hold = (4, 1, 0), (0, 0, 0), (3, 0, 0)
+    for name, v_ego, esp_hold, cycle, expected in (
+      ("held by the ESP, gas pressed", 0., True, (3, True, True, False, self.OFF), start),
+      ("held by the ESP, gas pressed while openpilot is stopping", 0., True, (3, True, True, True, self.STOPPING), start),
+      ("standing, not held, gas pressed", 0., False, (3, True, True, False, self.OFF), start),
+      ("rolling, gas pressed", 0.3, False, (3, True, True, False, self.OFF), no_hold),
+      ("rolling, gas pressed while openpilot is stopping", 0.3, False, (3, True, True, True, self.STOPPING), no_hold),
+      ("held by the ESP, openpilot starts", 0., True, (3, False, True, True, self.PID), start),
+      ("held by the ESP, openpilot is stopping", 0., True, (3, False, True, True, self.STOPPING), (3, 0, 1)),
+      ("held by the ESP, gas released, longActive not back yet", 0., True, (3, False, True, False, self.OFF), hold),
+      ("held by the ESP, gas released, longActive just dropped", 0., True, (3, False, True, False, self.PID), hold),
+      ("held by the ESP, gas released, longActive just dropped while stopping", 0., True, (3, False, True, False, self.STOPPING), hold),
+      ("standing, not held, gas pressed while disengaged", 0., False, (3, True, False, False, self.OFF), no_hold),
+    ):
+      with self.subTest(name):
+        self.assertEqual(self.sent("ACC_07", ["ACC_Anforderung_HMS", "ACC_Anfahren", "ACC_Anhalten"], [cycle], v_ego, esp_hold), [expected])
+        self.assertEqual(self.sent("ACC_06", ["ACC_Anfahren", "ACC_Anhalten"], [cycle], v_ego, esp_hold), [expected[1:]])
+
 class TestVolkswagenMQBFollowDistance(unittest.TestCase):
   @staticmethod
   def car_interface():
@@ -271,6 +374,41 @@ class TestVolkswagenMQBTakeoverFromRadar(unittest.TestCase):
       radar_sends((5 + frame) % 16, (10 + frame) % 16)
     self.assertEqual(sent, {"ACC_02": [5, 6, 7], "ACC_06": [10, 11, 12, 13, 14, 15, 0, 1, 2], "ACC_07": [0, 1, 2, 3, 4, 5, 6, 7, 8]},
                      "continuing ACC_07 would make it required for a valid CAN state on every MQB car")
+
+class TestVolkswagenPQGasOverride(unittest.TestCase):
+  def test_acc_is_in_standby_while_gas_is_pressed(self):
+    CP = CarInterface.get_non_essential_params(CAR.VOLKSWAGEN_PASSAT_NMS)
+    CP.openpilotLongitudinalControl = True
+    CI = CarInterface(CP)
+    CI.update([])  # sets the stock message values the controller forwards
+    CI.CS.out.cruiseState.available = True
+    CI.CS.out.gasPressed = True
+    _, msgs = CI.CC.update(structs.CarControl(enabled=True, longActive=False).as_reader(), CI.CS, 0)
+
+    parser = CANParser("vw_pq", [("ACC_System", 0), ("ACC_GRA_Anzeige", 0)], CanBus(CP).pt)
+    parser.update([(1, msgs)])
+    acc = parser.vl["ACC_System"]
+    self.assertEqual((acc["ACS_Sta_ADR"], round(acc["ACS_Sollbeschl"], 2), parser.vl["ACC_GRA_Anzeige"]["ACA_StaACC"]), (2, 3.01, 2))
+
+class TestVolkswagenMEBGasOverride(unittest.TestCase):
+  def test_status_and_request_come_from_openpilot_while_gas_is_pressed(self):
+    CP = CarInterface.get_non_essential_params(CAR.VOLKSWAGEN_ID4_MK1)
+    CP.openpilotLongitudinalControl = True
+    CI = CarInterface(CP)
+    CI.update([])  # sets the stock message values the controller forwards
+    CI.CS.out.cruiseState.available = True
+    CI.CS.out.gasPressed = True
+    CC = structs.CarControl(enabled=True, longActive=False)
+    CC.actuators.accel = 0.5
+    parser = CANParser("vw_meb_generated", [("ACC_18", 0)], CanBus(CP).pt)
+    for override, status in ((False, 3), (True, 4)):
+      with self.subTest(override=override):
+        CC.cruiseControl.override = override
+        CI.CC.frame = 0
+        _, msgs = CI.CC.update(CC.as_reader(), CI.CS, 0)
+        parser.update([(1 + override, msgs)])
+        acc = parser.vl["ACC_18"]
+        self.assertEqual((acc["ACC_Status_ACC"], round(acc["ACC_Sollbeschleunigung_02"], 2)), (status, 0.5))
 
 class TestVolkswagenPQFollowDistance(unittest.TestCase):
   def test_cluster_distance_stops_at_the_third_bar(self):

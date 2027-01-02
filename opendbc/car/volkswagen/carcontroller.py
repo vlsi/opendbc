@@ -134,6 +134,12 @@ class CarController(CarControllerBase):
 
     # **** Acceleration Controls ******************************************** #
 
+    # ACC stays engaged while the driver presses the gas, because leaving and re-entering it jerks the car
+    # While CC.enabled is True, only the gas pedal makes CC.longActive False
+    # CC.longActive goes False a few frames after the press and returns to True a few frames after the release
+    gas_override = self.CCS == mqbcan and CC.enabled and (CS.out.gasPressed or not CC.longActive)
+    acc_engaged = CC.longActive or gas_override
+
     if self.CP.openpilotLongitudinalControl:
       if self.frame == 0:
         # The instrument cluster can set KBI_Konsistenz_ACC when the message counters jump as openpilot takes over from the radar
@@ -149,11 +155,12 @@ class CarController(CarControllerBase):
                                                            CS.out.vEgoRaw * CV.MS_TO_KPH, CS.travel_assist_available))
 
         else:
-          stopping = actuators.longControlState == LongCtrlState.stopping
-          acc_control = self.CCS.acc_control_value(CS.out.cruiseState.available, CS.out.accFaulted, CC.longActive)
-          accel = float(np.clip(actuators.accel, self.CCP.ACCEL_MIN, self.CCP.ACCEL_MAX) if CC.longActive else 0)
-          starting = actuators.longControlState == LongCtrlState.pid and (CS.esp_hold_confirmation or CS.out.vEgo < 0.25)
-          can_sends.extend(self.CCS.create_acc_accel_control(self.packer_pt, self.CAN.pt, CS.acc_type, CC.longActive, accel,
+          stopping = actuators.longControlState == LongCtrlState.stopping and not gas_override
+          acc_control = self.CCS.acc_control_value(CS.out.cruiseState.available, CS.out.accFaulted, acc_engaged, CS.acc_overridden)
+          accel = float(np.clip(actuators.accel, self.CCP.ACCEL_MIN, self.CCP.ACCEL_MAX) if CC.longActive and not gas_override else 0)
+          start_requested = CS.out.gasPressed if gas_override else actuators.longControlState == LongCtrlState.pid
+          starting = start_requested and (CS.esp_hold_confirmation or CS.out.vEgo < 0.25)
+          can_sends.extend(self.CCS.create_acc_accel_control(self.packer_pt, self.CAN.pt, CS.acc_type, acc_engaged, accel,
                                                              acc_control, stopping, starting, CS.esp_hold_confirmation,
                                                              CS.out.vEgo, CS.out.aEgo))
 
@@ -193,7 +200,7 @@ class CarController(CarControllerBase):
         lead_distance = 0
         if hud_control.leadVisible and self.frame * DT_CTRL > 1.0:  # Don't display lead until we know the scaling factor
           lead_distance = 512 if CS.upscale_lead_car_signal else 8
-        acc_hud_status = self.CCS.acc_hud_status_value(CS.out.cruiseState.available, CS.out.accFaulted, CC.longActive)
+        acc_hud_status = self.CCS.acc_hud_status_value(CS.out.cruiseState.available, CS.out.accFaulted, acc_engaged, CS.acc_overridden)
         # FIXME: PQ may need to use the on-the-wire mph/kmh toggle to fix rounding errors
         # FIXME: Detect clusters with vEgoCluster offsets and apply an identical vCruiseCluster offset
         set_speed = hud_control.setSpeed * CV.MS_TO_KPH

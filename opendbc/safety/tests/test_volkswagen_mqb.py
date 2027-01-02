@@ -217,6 +217,21 @@ class TestVolkswagenMqbLongSafety(TestVolkswagenMqbSafetyBase):
         # ensure the optional secondary accel field remains inactive for now
         self.assertEqual(is_inactive_accel, self._tx(self._acc_07_msg(accel, secondary_accel=accel)), (controls_allowed, accel))
 
+  def test_accel_request_is_neutral_while_gas_is_pressed(self):
+    for controls_allowed, gas, allowed in (
+      (True, 1, {0, self.INACTIVE_ACCEL}),
+      (False, 1, {self.INACTIVE_ACCEL}),
+      (False, 0, {self.INACTIVE_ACCEL}),
+      (True, 0, {MIN_ACCEL, -0.005, 0, 0.005, MAX_ACCEL, self.INACTIVE_ACCEL}),
+    ):
+      with self.subTest(controls_allowed=controls_allowed, gas=gas):
+        self._rx(self._user_gas_msg(gas))
+        self.safety.set_controls_allowed(controls_allowed)
+        for name, msg in (("ACC_06", self._acc_06_msg), ("ACC_07", self._acc_07_msg)):
+          sent = {accel for accel in (MIN_ACCEL, -0.005, 0, 0.005, MAX_ACCEL, self.INACTIVE_ACCEL) if self._tx(msg(accel))}
+          self.assertEqual(allowed, sent, name)
+        self.assertFalse(self._tx(self._acc_07_msg(0, secondary_accel=0)), "ACC_07.ACC_Folgebeschl 0")
+
 
 if __name__ == "__main__":
   unittest.main()
